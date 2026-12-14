@@ -147,7 +147,7 @@ Each KVM host that can be selected for VMware CBT migration needs:
 * `virt-v2v` for final cutover conversion.
 * `nbdkit` and an `nbdkit` VDDK plugin.
 * VMware VDDK libraries, with a directory containing
-  `lib64/libvixDiskLib.so`.
+  `lib64/libvixDiskLib.so*`.
 * `qemu-img` for target image inspection, creation, and manipulation.
 * `qemu-nbd` for block device exposure during incremental copy workflows.
 * `qemu-io` for applying and verifying changed block ranges.
@@ -205,9 +205,11 @@ The extracted directory is usually named:
 /opt/vmware/vmware-vix-disklib-distrib
 ```
 
-CloudStack auto-detects the first directory named
-`vmware-vix-disklib-distrib`. If auto-detection is not desirable, configure the
-path explicitly in the KVM agent properties:
+Set the installation root (the parent of `lib64`) in
+`/etc/cloudstack/agent/agent.properties` on each conversion host. The agent
+does not search for VDDK. Without a valid directory the host cannot advertise
+VDDK or CBT support. Configure hosts that relied on automatic discovery before
+upgrading, including hosts with active CBT migrations.
 
 ```properties
 vddk.lib.dir=/opt/vmware/vmware-vix-disklib-distrib

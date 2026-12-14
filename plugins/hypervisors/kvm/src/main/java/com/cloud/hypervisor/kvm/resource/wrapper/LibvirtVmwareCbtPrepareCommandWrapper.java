@@ -67,7 +67,7 @@ public class LibvirtVmwareCbtPrepareCommandWrapper extends CommandWrapper<Vmware
             validatePrepareCommand(cmd);
             String vddkLibDir = resolveVddkSetting(cmd.getVddkLibDir(), serverResource.getVddkLibDir());
             if (StringUtils.isBlank(vddkLibDir)) {
-                String msg = String.format("Cannot prepare VMware CBT migration %s because no VDDK library directory is configured or detected.",
+                String msg = String.format("Cannot prepare VMware CBT migration %s because vddk.lib.dir is not set in the request or agent.properties.",
                         cmd.getMigrationUuid());
                 logger.info(msg);
                 return new VmwareCbtMigrationAnswer(cmd, false, msg, cmd.getMigrationUuid());

@@ -407,6 +407,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public static final String WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "rpm -qa | grep -i virtio-win";
     public static final String UBUNTU_WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "dpkg -l virtio-win";
     public static final String UBUNTU_NBDKIT_PKG_CHECK_CMD = "dpkg -l nbdkit";
+    private static final Pattern VDDK_LIBRARY_NAME = Pattern.compile("libvixDiskLib\\.so(?:\\.[0-9]+)*");
     public static final String NBDKIT_VDDK_DUMP_PLUGIN_CMD = "nbdkit vddk --dump-plugin";
     public static final String QEMU_IMG_SUPPORTED_CHECK_CMD = "qemu-img --version";
     public static final String QEMU_NBD_SUPPORTED_CHECK_CMD = "qemu-nbd --version";
@@ -996,7 +997,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     private String vddkTransports = null;
     private String vddkNbdCompression = null;
     private String vddkThumbprint = null;
-    private String vddkVersion = null;
     private String detectedPasswordFileOption = null;
     protected String javaTempDir = System.getProperty("java.io.tmpdir");
 
@@ -1083,7 +1083,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public String getVddkVersion() {
-        return vddkVersion;
+        return detectVddkVersion();
     }
 
     /**
@@ -1295,21 +1295,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         setConvertInstanceEnv(convertEnvTmpDir, convertEnvVirtv2vTmpDir);
 
-        vddkLibDir = StringUtils.trimToNull(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VDDK_LIB_DIR));
-        if (StringUtils.isNotBlank(vddkLibDir) && !isVddkLibDirValid(vddkLibDir)) {
-            LOGGER.warn("Configured VDDK library dir [{}] is invalid (missing lib64/libvixDiskLib.so), attempting auto-detection", vddkLibDir);
-            vddkLibDir = null;
-        }
-        if (StringUtils.isNotBlank(vddkLibDir)) {
-            LOGGER.info("Detected VDDK library dir: {}", vddkLibDir);
-            vddkVersion = detectVddkVersion(vddkLibDir);
-            if (StringUtils.isNotBlank(vddkVersion)) {
-                LOGGER.info("Detected usable VMware VDDK library version: {}", vddkVersion);
-            }
-        } else {
-            LOGGER.warn("Could not detect a valid VDDK library dir; VDDK conversion will be unavailable");
-        }
-
+        configureVddkLibDir(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VDDK_LIB_DIR));
         vddkTransports = StringUtils.trimToNull(
                 AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VDDK_TRANSPORTS));
         vddkNbdCompression = StringUtils.trimToNull(
@@ -4502,23 +4488,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         cmd.setHostTags(getHostTags());
         boolean instanceConversionSupported = hostSupportsInstanceConversion();
         cmd.getHostDetails().put(HOST_INSTANCE_CONVERSION, String.valueOf(instanceConversionSupported));
-        cmd.getHostDetails().put(HOST_VDDK_SUPPORT, String.valueOf(hostSupportsVddk()));
+        populateConversionHostDetails(cmd.getHostDetails(), instanceConversionSupported);
         cmd.getHostDetails().put(HOST_CDROM_MAX_COUNT, String.valueOf(LibvirtVMDef.MAX_CDROMS_PER_VM));
         cmd.getHostDetails().put(HOST_VLAN_FILTERING_ENABLED, String.valueOf(hostSupportsVlanFiltering()));
         cmd.getHostDetails().put(HOST_GUEST_BRIDGE_STP_ENABLED, String.valueOf(isGuestBridgeStpEnabled()));
         cmd.getHostDetails().put(HOST_VLAN_TRUNK_XML_SUPPORTED, String.valueOf(hostSupportsVlanTrunkXml()));
-        cmd.getHostDetails().put(HOST_VDDK_BLOCKCOPY_SUPPORT, String.valueOf(hostSupportsVddkBlockCopy()));
-        cmd.getHostDetails().put(HOST_VDDK_BLOCKCOPY_INPLACE_FINALIZATION_SUPPORT, String.valueOf(hostSupportsVddkBlockCopyInPlaceFinalization()));
-        cmd.getHostDetails().put(HOST_VDDK_BLOCKCOPY_RBD_SUPPORT, String.valueOf(hostSupportsVddkBlockCopyRbd()));
-        cmd.getHostDetails().put(HOST_VIRTV2V_INPLACE_SUPPORT, String.valueOf(hostSupportsVirtV2vInPlace()));
-        cmd.getHostDetails().put(HOST_QEMU_RBD_SUPPORT, String.valueOf(hostSupportsQemuRbd()));
-        cmd.getHostDetails().put(HOST_VDDK_RBD_DIRECT_IMPORT_SUPPORT, String.valueOf(hostSupportsVddkRbdDirectImport()));
-        if (StringUtils.isNotBlank(vddkLibDir)) {
-            cmd.getHostDetails().put(HOST_VDDK_LIB_DIR, vddkLibDir);
-        }
-        if (StringUtils.isNotBlank(vddkVersion)) {
-            cmd.getHostDetails().put(HOST_VDDK_VERSION, vddkVersion);
-        }
         String qemuImgVersion = getQemuImgVersion();
         if (StringUtils.isNotBlank(qemuImgVersion)) {
             cmd.getHostDetails().put(HOST_QEMU_IMG_VERSION, qemuImgVersion);
@@ -6432,13 +6406,47 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
     }
 
+    void configureVddkLibDir(String configuredDir) {
+        vddkLibDir = StringUtils.trimToNull(configuredDir);
+        if (vddkLibDir != null && !isVddkLibDirValid(vddkLibDir)) {
+            LOGGER.warn("Invalid vddk.lib.dir [{}]. Expected lib64/libvixDiskLib.so or a versioned library under this directory", vddkLibDir);
+            vddkLibDir = null;
+        }
+    }
+
+    // Startup and Ready must report capabilities and version from the same library probe.
+    public void populateConversionHostDetails(Map<String, String> details, boolean instanceConversionSupported) {
+        boolean inPlace = hostSupportsVirtV2vInPlace();
+        boolean rbd = hostSupportsQemuRbd();
+        details.put(HOST_VIRTV2V_INPLACE_SUPPORT, Boolean.toString(inPlace));
+        details.put(HOST_QEMU_RBD_SUPPORT, Boolean.toString(rbd));
+
+        String dir = getVddkLibDir();
+        String version = null;
+        if (isVddkLibDirValid(dir)) {
+            details.put(HOST_VDDK_LIB_DIR, dir);
+            version = probeVddkVersion(dir);
+            if (version != null) {
+                details.put(HOST_VDDK_VERSION, version);
+            }
+        }
+
+        boolean vddk = instanceConversionSupported && version != null;
+        boolean blockCopy = vddk && hasVddkBlockCopyTools();
+        details.put(HOST_VDDK_SUPPORT, Boolean.toString(vddk));
+        details.put(HOST_VDDK_BLOCKCOPY_SUPPORT, Boolean.toString(blockCopy));
+        details.put(HOST_VDDK_BLOCKCOPY_INPLACE_FINALIZATION_SUPPORT, Boolean.toString(blockCopy && inPlace));
+        details.put(HOST_VDDK_BLOCKCOPY_RBD_SUPPORT, Boolean.toString(blockCopy && inPlace && rbd));
+        details.put(HOST_VDDK_RBD_DIRECT_IMPORT_SUPPORT, Boolean.toString(vddk && inPlace && rbd));
+    }
+
     public boolean hostSupportsVddk() {
         return hostSupportsVddk(null);
     }
 
     public boolean hostSupportsVddk(String overriddenVddkLibDir) {
-        String effectiveVddkLibDir = resolveVddkLibDir(overriddenVddkLibDir);
-        return hostSupportsInstanceConversion() && isVddkLibDirValid(effectiveVddkLibDir) && isNbdkitVddkPluginUsable(effectiveVddkLibDir);
+        String dir = resolveVddkLibDir(overriddenVddkLibDir);
+        return StringUtils.isNotBlank(dir) && hostSupportsInstanceConversion() && isNbdkitVddkPluginUsable(dir);
     }
 
     public boolean hostSupportsVddkBlockCopy() {
@@ -6446,8 +6454,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public boolean hostSupportsVddkBlockCopy(String overriddenVddkLibDir) {
-        return hostSupportsVddk(overriddenVddkLibDir)
-                && Script.runSimpleBashScriptForExitValue(QEMU_IMG_SUPPORTED_CHECK_CMD) == 0
+        return hostSupportsVddk(overriddenVddkLibDir) && hasVddkBlockCopyTools();
+    }
+
+    private boolean hasVddkBlockCopyTools() {
+        return Script.runSimpleBashScriptForExitValue(QEMU_IMG_SUPPORTED_CHECK_CMD) == 0
                 && Script.runSimpleBashScriptForExitValue(QEMU_NBD_SUPPORTED_CHECK_CMD) == 0
                 && Script.runSimpleBashScriptForExitValue(QEMU_IO_SUPPORTED_CHECK_CMD) == 0;
     }
@@ -6457,8 +6468,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public boolean hostSupportsVddkBlockCopyRbd() {
-        return hostSupportsVddkBlockCopyInPlaceFinalization()
-                && Script.runSimpleBashScriptForExitValue(QEMU_IMG_RBD_SUPPORTED_CHECK_CMD) == 0;
+        return hostSupportsVddkBlockCopyInPlaceFinalization() && hostSupportsQemuRbd();
     }
 
     public String getQemuImgVersion() {
@@ -6576,7 +6586,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (!libDir.isDirectory()) {
             return false;
         }
-        File[] libs = libDir.listFiles((dir, name) -> name.startsWith("libvixDiskLib.so"));
+        File[] libs = libDir.listFiles(file -> VDDK_LIBRARY_NAME.matcher(file.getName()).matches() && file.isFile());
         return libs != null && libs.length > 0;
     }
 
@@ -6593,23 +6603,20 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     protected String detectVddkVersion(String overriddenVddkLibDir) {
-        String effectiveVddkLibDir = resolveVddkLibDir(overriddenVddkLibDir);
-        if (!isVddkLibDirValid(effectiveVddkLibDir)) {
-            return null;
-        }
-        return parseVddkLibraryVersionFromDumpPluginOutput(runNbdkitVddkDumpPlugin(effectiveVddkLibDir));
+        String dir = resolveVddkLibDir(overriddenVddkLibDir);
+        return isVddkLibDirValid(dir) ? probeVddkVersion(dir) : null;
     }
 
-    protected boolean isNbdkitVddkPluginUsable(String vddkLibDir) {
-        if (!isVddkLibDirValid(vddkLibDir)) {
-            return false;
+    protected boolean isNbdkitVddkPluginUsable(String dir) {
+        return StringUtils.isNotBlank(dir) && detectVddkVersion(dir) != null;
+    }
+
+    private String probeVddkVersion(String dir) {
+        String version = parseVddkLibraryVersionFromDumpPluginOutput(runNbdkitVddkDumpPlugin(dir));
+        if (version == null) {
+            LOGGER.warn("nbdkit-vddk-plugin could not load VMware VDDK from [{}]", dir);
         }
-        String dumpPluginOutput = runNbdkitVddkDumpPlugin(vddkLibDir);
-        if (StringUtils.isBlank(parseVddkLibraryVersionFromDumpPluginOutput(dumpPluginOutput))) {
-            LOGGER.warn("nbdkit-vddk-plugin could not load VMware VDDK from [{}]", vddkLibDir);
-            return false;
-        }
-        return true;
+        return version;
     }
 
     protected String runNbdkitVddkDumpPlugin(String vddkLibDir) {
@@ -6618,19 +6625,16 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             pb.redirectErrorStream(true);
             Process process = pb.start();
 
-            boolean completed = process.waitFor(10, TimeUnit.SECONDS);
-            if (!completed) {
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 process.waitFor(5, TimeUnit.SECONDS);
+                LOGGER.warn("Timed out while checking nbdkit-vddk-plugin with libdir [{}]", vddkLibDir);
+                return null;
             }
             String output = new String(process.getInputStream().readAllBytes());
-            if (!completed) {
-                LOGGER.warn("Timed out while checking nbdkit-vddk-plugin with libdir [{}]", vddkLibDir);
-                return output;
-            }
             if (process.exitValue() != 0) {
                 LOGGER.warn("nbdkit-vddk-plugin check failed for libdir [{}]: {}", vddkLibDir, StringUtils.trimToEmpty(output));
-                return output;
+                return null;
             }
             return output;
         } catch (Exception e) {

@@ -1246,7 +1246,7 @@ The agent checks these on startup/ready and sends them as host details. Manageme
 | Host detail | How agent checks it |
 | --- | --- |
 | `host.virtv2v.version` | Runs `virt-v2v --version`. On Ubuntu/Debian it also checks `dpkg -l nbdkit`. Version is parsed from `virt-v2v --version`. |
-| `vddk.lib.dir` | Reads `vddk.lib.dir` from `agent.properties`; if blank/invalid, auto-detects with `find / -type d -name 'vmware-vix-disklib-distrib' 2>/dev/null \| head -n 1`. Valid means `<dir>/lib64/libvixDiskLib.so*` exists. |
+| `vddk.lib.dir` | Set the installation root containing `lib64/libvixDiskLib.so` or a versioned file such as `lib64/libvixDiskLib.so.8` in `agent.properties`. The agent does not search for the library. |
 | `host.vddk.version` | Runs `nbdkit vddk --dump-plugin libdir=<vddk-lib-dir>` and parses `vddk_library_version=<n>`. |
 | `host.vddk.support` | True only if `virt-v2v`/`nbdkit` support is present, VDDK dir is valid, and `nbdkit-vddk-plugin` can load VDDK via `nbdkit vddk --dump-plugin libdir=<dir>`. |
 | `host.qemu.img.version` | Runs `qemu-img --version`, parses first non-empty line. |
@@ -1265,9 +1265,15 @@ host. CBT preflight and `startVmwareCbtMigration` use the same
 conversion enabled, so a missing `virtio-win` package is reported before the
 initial sync starts.
 
-VDDK detection uses either agent configuration or auto-detection. The agent
-validates the VDDK library by checking that `lib64/libvixDiskLib.so*` exists
-and that `nbdkit vddk --dump-plugin libdir=<path>` reports a library version.
+When `vddk.lib.dir` is unset, blank or invalid, the agent still starts and
+reports `host.vddk.support=false` and all dependent VDDK capabilities as false.
+The agent rechecks a directory accepted at startup on each Ready command.
+A missing library clears the reported path and version. If the file is present
+but the plugin cannot load it, the path remains and the version is cleared.
+A loaded version alone does not guarantee that the host has the conversion tools.
+Restart the agent after changing the setting or correcting a directory rejected
+at startup. Verify the reported library version and the capabilities required
+for the destination storage.
 
 ## VDDK Details
 
@@ -1277,8 +1283,10 @@ VDDK options can be provided as API `details` at migration start:
 - `vddk.transports`
 - `vddk.thumbprint`
 
-If a value is not provided by the API, the agent uses its configured or detected
-value. If `vddk.thumbprint` is not provided, the agent attempts to fetch the
+A nonblank request value overrides the agent setting for that migration only.
+It does not change advertised host capabilities. CBT host selection still
+requires a host that advertises block copy support.
+If `vddk.thumbprint` is not provided, the agent attempts to fetch the
 vCenter SHA1 certificate thumbprint with `openssl`.
 
 The implementation does not hard-code one VDDK version. The installed VDDK

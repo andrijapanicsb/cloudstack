@@ -55,6 +55,11 @@ example.ver.1 > example.ver.2:
     continue to snapshot live.
 
 4.23.0.0 > 24.0.0:
+  * KVM agents no longer search the filesystem for VMware VDDK. Before upgrading
+    conversion hosts that rely on discovery, set vddk.lib.dir in agent.properties
+    to the installation root containing lib64 and restart the agent. Verify VDDK
+    and CBT support before resuming migrations.
+
   * VMware-to-KVM import using VDDK can import powered-off VMware VMs directly
     into Ceph RBD primary storage when forceconverttopool is enabled and the
     selected KVM conversion host supports qemu RBD access and in-place virt-v2v

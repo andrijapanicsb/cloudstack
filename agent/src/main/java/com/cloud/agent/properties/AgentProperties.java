@@ -923,7 +923,8 @@ public class AgentProperties{
     public static final Property<String> CONVERT_ENV_VIRTV2V_TMPDIR = new Property<>("convert.instance.env.virtv2v.tmpdir", null, String.class);
 
     /**
-     * Path to the VDDK library directory on the KVM conversion host, used when converting VMs from VMware to KVM via VDDK.
+     * VDDK installation root containing <code>lib64/libvixDiskLib.so*</code> on the KVM conversion host.
+     * Without this setting the agent does not search for VDDK or advertise VDDK support.
      * This directory is passed to virt-v2v as <code>-io vddk-libdir=&lt;path&gt;</code>.
      * Data type: String.<br>
      * Default value: <code>null</code>
