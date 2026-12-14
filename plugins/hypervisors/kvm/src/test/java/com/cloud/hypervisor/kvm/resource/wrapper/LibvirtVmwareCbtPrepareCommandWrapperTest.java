@@ -71,6 +71,29 @@ public class LibvirtVmwareCbtPrepareCommandWrapperTest {
     }
 
     @Test
+    public void testExecuteExplainsMissingVddkDirectoryWhenBlockCopyIsUnavailable() {
+        Mockito.when(libvirtComputingResource.hostSupportsVddkBlockCopy(null)).thenReturn(false);
+
+        Answer answer = wrapper.execute(createCommand(), libvirtComputingResource);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails(), answer.getDetails().contains("vddk.lib.dir in the request or agent.properties"));
+        Assert.assertTrue(answer.getDetails(), answer.getDetails().contains("lib64/libvixDiskLib.so symlink"));
+    }
+
+    @Test
+    public void testExecuteKeepsToolRequirementsWhenAgentHasVddkDirectory() {
+        Mockito.when(libvirtComputingResource.hostSupportsVddkBlockCopy(null)).thenReturn(false);
+        Mockito.when(libvirtComputingResource.getVddkLibDir()).thenReturn("/opt/vmware-vddk");
+
+        Answer answer = wrapper.execute(createCommand(), libvirtComputingResource);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails(), answer.getDetails().contains("qemu-img, qemu-nbd and qemu-io"));
+        Assert.assertFalse(answer.getDetails(), answer.getDetails().contains("Set vddk.lib.dir"));
+    }
+
+    @Test
     public void testExecuteReturnsLastCommandOutputOnInitialSyncFailure() {
         wrapper.exitValue = 1;
         wrapper.lastCommandOutput = "qemu-img: nbd+unix://?socket=/tmp/nbdkit/socket: error while reading at byte 1048576";

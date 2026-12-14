@@ -55,10 +55,14 @@ example.ver.1 > example.ver.2:
     continue to snapshot live.
 
 4.23.0.0 > 24.0.0:
-  * KVM agents no longer search the filesystem for VMware VDDK. Before upgrading
-    conversion hosts that rely on discovery, set vddk.lib.dir in agent.properties
-    to the installation root containing lib64 and restart the agent. Verify VDDK
-    and CBT support before resuming migrations.
+  * KVM agents no longer search the filesystem for VMware VDDK. Before upgrading,
+    set vddk.lib.dir in agent.properties on each conversion host to the parent
+    of lib64. Check that lib64/libvixDiskLib.so is a symbolic link to a regular
+    library file. A versioned file alone or a regular file at the unversioned
+    path no longer qualifies. The same check applies to API overrides. Restart
+    the agent and verify the reported VDDK version and capabilities before
+    resuming imports or active CBT migrations. When a host reconnects without
+    a valid VDDK installation root, CloudStack clears its stored path and version.
 
   * VMware-to-KVM import using VDDK can import powered-off VMware VMs directly
     into Ceph RBD primary storage when forceconverttopool is enabled and the

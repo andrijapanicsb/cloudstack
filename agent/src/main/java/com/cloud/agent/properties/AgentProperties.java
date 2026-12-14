@@ -923,9 +923,11 @@ public class AgentProperties{
     public static final Property<String> CONVERT_ENV_VIRTV2V_TMPDIR = new Property<>("convert.instance.env.virtv2v.tmpdir", null, String.class);
 
     /**
-     * VDDK installation root containing <code>lib64/libvixDiskLib.so*</code> on the KVM conversion host.
+     * VDDK installation root on the KVM conversion host. Under this root,
+     * <code>lib64/libvixDiskLib.so</code> must be a symbolic link to a regular library file.
      * Without this setting the agent does not search for VDDK or advertise VDDK support.
-     * This directory is passed to virt-v2v as <code>-io vddk-libdir=&lt;path&gt;</code>.
+     * The agent passes the root to nbdkit as <code>libdir=&lt;path&gt;</code> and to virt-v2v as
+     * <code>-io vddk-libdir=&lt;path&gt;</code>. Restart the agent after changing this setting.<br>
      * Data type: String.<br>
      * Default value: <code>null</code>
      */

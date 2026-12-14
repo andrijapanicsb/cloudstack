@@ -54,6 +54,7 @@ import java.net.NetworkInterface;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -407,7 +408,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public static final String WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "rpm -qa | grep -i virtio-win";
     public static final String UBUNTU_WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "dpkg -l virtio-win";
     public static final String UBUNTU_NBDKIT_PKG_CHECK_CMD = "dpkg -l nbdkit";
-    private static final Pattern VDDK_LIBRARY_NAME = Pattern.compile("libvixDiskLib\\.so(?:\\.[0-9]+)*");
     public static final String NBDKIT_VDDK_DUMP_PLUGIN_CMD = "nbdkit vddk --dump-plugin";
     public static final String QEMU_IMG_SUPPORTED_CHECK_CMD = "qemu-img --version";
     public static final String QEMU_NBD_SUPPORTED_CHECK_CMD = "qemu-nbd --version";
@@ -1305,8 +1305,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         detectedPasswordFileOption = detectPasswordFileOption();
         if (StringUtils.isNotBlank(detectedPasswordFileOption)) {
-            LOGGER.info("Detected virt-v2v password option: {}", detectedPasswordFileOption);
-        } else {
+            LOGGER.debug("Detected virt-v2v password option: {}", detectedPasswordFileOption);
+        } else if (vddkLibDir != null) {
             LOGGER.warn("Could not detect virt-v2v password option, VDDK conversions may fail");
         }
 
@@ -6409,7 +6409,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     void configureVddkLibDir(String configuredDir) {
         vddkLibDir = StringUtils.trimToNull(configuredDir);
         if (vddkLibDir != null && !isVddkLibDirValid(vddkLibDir)) {
-            LOGGER.warn("Invalid vddk.lib.dir [{}]. Expected lib64/libvixDiskLib.so or a versioned library under this directory", vddkLibDir);
+            LOGGER.warn("Invalid vddk.lib.dir [{}]. Expected lib64/libvixDiskLib.so to be a symlink to a regular file. Restart the agent after fixing it", vddkLibDir);
             vddkLibDir = null;
         }
     }
@@ -6582,12 +6582,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (StringUtils.isBlank(path)) {
             return false;
         }
-        File libDir = new File(path, "lib64");
-        if (!libDir.isDirectory()) {
+        try {
+            Path library = Paths.get(path, "lib64", "libvixDiskLib.so");
+            return Files.isSymbolicLink(library) && Files.isRegularFile(library);
+        } catch (InvalidPathException e) {
             return false;
         }
-        File[] libs = libDir.listFiles(file -> VDDK_LIBRARY_NAME.matcher(file.getName()).matches() && file.isFile());
-        return libs != null && libs.length > 0;
     }
 
     protected String resolveVddkLibDir(String overriddenVddkLibDir) {
@@ -6612,9 +6612,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     private String probeVddkVersion(String dir) {
-        String version = parseVddkLibraryVersionFromDumpPluginOutput(runNbdkitVddkDumpPlugin(dir));
+        String output = runNbdkitVddkDumpPlugin(dir);
+        if (output == null) {
+            return null;
+        }
+        String version = parseVddkLibraryVersionFromDumpPluginOutput(output);
         if (version == null) {
-            LOGGER.warn("nbdkit-vddk-plugin could not load VMware VDDK from [{}]", dir);
+            LOGGER.warn("nbdkit-vddk-plugin did not report vddk_library_version for [{}]", dir);
         }
         return version;
     }
@@ -6693,11 +6697,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             } else if (output.contains("--password-file")) {
                 return "--password-file";
             } else {
-                LOGGER.error("virt-v2v does not support -ip or --password-file");
+                LOGGER.debug("virt-v2v does not support -ip or --password-file");
                 return null;
             }
         } catch (Exception e) {
-            LOGGER.error("Failed to detect virt-v2v password option: {}", e.getMessage());
+            LOGGER.debug("Failed to detect virt-v2v password option: {}", e.getMessage());
             return null;
         }
     }

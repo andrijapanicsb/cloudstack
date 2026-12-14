@@ -1225,6 +1225,7 @@ WHERE h.name = '<kvm-host-name>'
     'host.vddk.blockcopy.support',
     'host.vddk.blockcopy.inplace.finalization.support',
     'host.vddk.blockcopy.rbd.support',
+    'host.vddk.rbd.direct.import.support',
     'host.vddk.support',
     'host.vddk.version',
     'host.virtv2v.inplace.version',
@@ -1241,21 +1242,31 @@ running, and wait for host details to be refreshed.
 
 ## Host Capability Reporting
 
-The agent checks these on startup/ready and sends them as host details. Management then persists them into `cloud.host_details`.
+The KVM agent reports host details at startup and on each `ReadyCommand`.
+The management server stores them in `cloud.host_details`. Each report uses
+one VDDK plugin check for the version and all five VDDK capabilities when
+the installation layout is valid.
 
 | Host detail | How agent checks it |
 | --- | --- |
 | `host.virtv2v.version` | Runs `virt-v2v --version`. On Ubuntu/Debian it also checks `dpkg -l nbdkit`. Version is parsed from `virt-v2v --version`. |
-| `vddk.lib.dir` | Set the installation root containing `lib64/libvixDiskLib.so` or a versioned file such as `lib64/libvixDiskLib.so.8` in `agent.properties`. The agent does not search for the library. |
-| `host.vddk.version` | Runs `nbdkit vddk --dump-plugin libdir=<vddk-lib-dir>` and parses `vddk_library_version=<n>`. |
-| `host.vddk.support` | True only if `virt-v2v`/`nbdkit` support is present, VDDK dir is valid, and `nbdkit-vddk-plugin` can load VDDK via `nbdkit vddk --dump-plugin libdir=<dir>`. |
+| `vddk.lib.dir` | The root from `agent.properties` if `<root>/lib64/libvixDiskLib.so` is a symbolic link that resolves to a regular file. The agent does not search for VDDK. |
+| `host.vddk.version` | The nonblank `vddk_library_version` reported by `nbdkit vddk --dump-plugin libdir=<root>` when it exits with status `0` within 10 seconds. |
+| `host.vddk.support` | Requires a reported VDDK version and a successful `virt-v2v --version` check. On Ubuntu and Debian, `dpkg -l nbdkit` must also succeed. |
 | `host.qemu.img.version` | Runs `qemu-img --version`, parses first non-empty line. |
 | `host.qemu.nbd.version` | Runs `qemu-nbd --version`, parses first non-empty line. |
 | `host.qemu.io.version` | Runs `qemu-io --version`, parses first non-empty line. |
 | `host.vddk.blockcopy.support` | True only if `host.vddk.support` is true and `qemu-img --version`, `qemu-nbd --version`, and `qemu-io --version` all exit `0`. |
-| `host.vddk.blockcopy.inplace.finalization.support` | True only if CBT support is true and either `virt-v2v-in-place --version` works, or `virt-v2v --help 2>&1 \| grep -q -- '--in-place'` succeeds. |
+| `host.virtv2v.inplace.support` | Requires a working `virt-v2v-in-place --version` on the agent's path or in `/usr/libexec`, or `virt-v2v --help` advertising `--in-place`. |
+| `host.qemu.rbd.support` | Requires `qemu-img --help` to advertise the `rbd` block driver. |
+| `host.vddk.blockcopy.inplace.finalization.support` | Requires `host.vddk.blockcopy.support` and `host.virtv2v.inplace.support`. |
 | `host.virtv2v.inplace.version` | If `virt-v2v-in-place` exists, parses `virt-v2v-in-place --version`. If only `virt-v2v --in-place` exists, reports the normal `virt-v2v` version. |
-| `host.vddk.blockcopy.rbd.support` | True only if in-place finalization support is true and `qemu-img --help` advertises the `rbd` block driver. |
+| `host.vddk.blockcopy.rbd.support` | Requires `host.vddk.blockcopy.inplace.finalization.support` and `host.qemu.rbd.support`. |
+| `host.vddk.rbd.direct.import.support` | Requires `host.vddk.support`, `host.virtv2v.inplace.support` and `host.qemu.rbd.support`. The flag is independent of CBT block copy support. |
+
+For direct RBD imports, also verify `qemu-io` and `qemu-nbd`. The direct
+import flag does not check these tools. The import uses `qemu-io` to verify
+pool access and `qemu-nbd` for in-place finalization.
 
 Important nuance: `host.vddk.blockcopy.rbd.support` is only the coarse host capability. For an actual selected RBD pool, preflight/start also runs an active probe: create a temporary `cloudstack-cbt-probe-<uuid>` RBD image, write/read 4 KiB using `qemu-io`, then delete it through CloudStack's RBD storage adapter. That catches Ceph auth, monitor, qemu RBD, librados/librbd, and Java binding problems.
 
@@ -1265,15 +1276,21 @@ host. CBT preflight and `startVmwareCbtMigration` use the same
 conversion enabled, so a missing `virtio-win` package is reported before the
 initial sync starts.
 
-When `vddk.lib.dir` is unset, blank or invalid, the agent still starts and
-reports `host.vddk.support=false` and all dependent VDDK capabilities as false.
-The agent rechecks a directory accepted at startup on each Ready command.
-A missing library clears the reported path and version. If the file is present
-but the plugin cannot load it, the path remains and the version is cleared.
-A loaded version alone does not guarantee that the host has the conversion tools.
-Restart the agent after changing the setting or correcting a directory rejected
-at startup. Verify the reported library version and the capabilities required
-for the destination storage.
+The agent starts even if `vddk.lib.dir` is unset, blank or invalid. After the
+host reconnects, check the following details:
+
+| Host state | `vddk.lib.dir` | `host.vddk.version` | VDDK capabilities |
+| --- | --- | --- | --- |
+| No configured root, missing or broken symbolic link, or a regular file in place of the link | Absent | Absent | All false |
+| Valid link, but the plugin fails, times out or reports no version | Configured root | Absent | All false |
+| Plugin reports a version, but the instance conversion check fails | Configured root | Reported version | All false |
+| Plugin and instance conversion checks pass | Configured root | Reported version | Basic VDDK support is true. Other flags depend on the tools above. |
+
+Restart `cloudstack-agent` after editing `agent.properties` or fixing a
+directory rejected at startup. A reconnect rechecks a previously accepted
+root. If the link disappears, the management server clears the stored path
+and version. Restoring the link and reconnecting refreshes both details
+when the plugin check succeeds.
 
 ## VDDK Details
 
@@ -1284,8 +1301,9 @@ VDDK options can be provided as API `details` at migration start:
 - `vddk.thumbprint`
 
 A nonblank request value overrides the agent setting for that migration only.
-It does not change advertised host capabilities. CBT host selection still
-requires a host that advertises block copy support.
+An invalid `vddk.lib.dir` override fails validation even if the configured
+directory is valid. The override does not change advertised host capabilities.
+CBT host selection still requires a host that advertises block copy support.
 If `vddk.thumbprint` is not provided, the agent attempts to fetch the
 vCenter SHA1 certificate thumbprint with `openssl`.
 
@@ -1526,16 +1544,13 @@ The tests cover:
 Useful host capability check:
 
 ```bash
-cmk list hosts name=<kvm-host-name> details=all | egrep \
-'host.vddk.blockcopy.support|host.vddk.blockcopy.inplace.finalization.support|host.vddk.blockcopy.rbd.support|host.vddk.support|host.vddk.version|host.virtv2v.version|host.virtv2v.inplace.version|host.qemu.img.version|host.qemu.nbd.version|host.qemu.io.version|vddk.lib.dir'
+cmk list hosts name='<kvm-host-name>' details=all | \
+  grep -E 'host\.(vddk|virtv2v|qemu)\.|vddk\.lib\.dir'
 ```
 
-Useful VDDK plugin check on the KVM host:
-
-```bash
-nbdkit vddk --dump-plugin libdir=/opt/vmware-vix-disklib-distrib | \
-  egrep 'vddk_library_version|vddk_dll|vddk_transport_modes'
-```
+Use the [validation checklist](../vmware-cbt-migration.md#validation-checklist)
+on the KVM host to verify the symbolic link and the plugin version against
+the same installation root.
 
 Useful process check during initial sync:
 

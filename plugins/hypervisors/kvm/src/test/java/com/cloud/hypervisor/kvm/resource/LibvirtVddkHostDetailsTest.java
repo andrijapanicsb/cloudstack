@@ -59,7 +59,8 @@ public class LibvirtVddkHostDetailsTest {
 
     private String installation(String name) throws IOException {
         Path root = folder.newFolder().toPath();
-        Files.createFile(Files.createDirectory(root.resolve("lib64")).resolve(name));
+        Path library = Files.createFile(Files.createDirectory(root.resolve("lib64")).resolve(name));
+        Files.createSymbolicLink(library.resolveSibling("libvixDiskLib.so"), library.getFileName());
         return root.toString();
     }
 
@@ -89,7 +90,13 @@ public class LibvirtVddkHostDetailsTest {
         doReturn(true).when(host).hostSupportsVirtV2vInPlace();
         doReturn(true).when(host).hostSupportsQemuRbd();
         try (MockedStatic<Script> scripts = Mockito.mockStatic(Script.class)) {
-            for (String path : new String[] {null, "", "  ", root.resolve("missing").toString(), folder.newFolder().getPath(),
+            for (String path : new String[] {null, "", "  "}) {
+                host.configureVddkLibDir(path);
+                assertNull(host.getVddkLibDir());
+                assertFlags(report(true), false, false, false, false, false);
+            }
+            verify(host, never()).isVddkLibDirValid(Mockito.anyString());
+            for (String path : new String[] {"invalid\0path", root.resolve("missing").toString(), folder.newFolder().getPath(),
                     root.toString(), Path.of(valid, "lib64").toString()}) {
                 host.configureVddkLibDir(path);
                 Map<String, String> details = report(true);
@@ -104,10 +111,40 @@ public class LibvirtVddkHostDetailsTest {
     }
 
     @Test
+    public void requiresUnversionedSymlinkToRegularFileEvenWhenVersionedLibraryExists() throws IOException {
+        Path root = folder.newFolder().toPath();
+        Path lib = Files.createDirectory(root.resolve("lib64"));
+        Path target = Files.createFile(lib.resolve("libvixDiskLib.so.8"));
+        Path link = lib.resolve("libvixDiskLib.so");
+        host.configureVddkLibDir(root.toString());
+        assertNull(host.getVddkLibDir());
+        Files.createFile(link);
+        assertFalse(host.isNbdkitVddkPluginUsable(root.toString()));
+        Files.delete(link);
+        Files.createSymbolicLink(link, lib);
+        assertFalse(host.isNbdkitVddkPluginUsable(root.toString()));
+        Files.delete(link);
+        Files.createSymbolicLink(link, link.getFileName());
+        assertFalse(host.isNbdkitVddkPluginUsable(root.toString()));
+        Files.delete(link);
+        Files.createSymbolicLink(link, target.getFileName());
+        try (MockedStatic<Script> ignored = Mockito.mockStatic(Script.class)) {
+            assertFlags(report(true), false, false, false, false, false);
+            verify(host, never()).runNbdkitVddkDumpPlugin(Mockito.any());
+            host.configureVddkLibDir(root.toString());
+            doReturn("vddk_library_version=8").when(host).runNbdkitVddkDumpPlugin(root.toString());
+            assertFlags(report(true), true, true, true, true, true);
+        }
+    }
+
+    @Test
     public void explicitChecksAndHostReportAgreeForSymlinkedLibrary() throws IOException {
         Path root = folder.newFolder().toPath();
-        Path library = Files.createFile(root.resolve("library"));
-        Files.createSymbolicLink(Files.createDirectory(root.resolve("lib64")).resolve("libvixDiskLib.so.8"), library);
+        Path lib = Files.createDirectory(root.resolve("lib"));
+        Files.createSymbolicLink(root.resolve("lib64"), lib.getFileName());
+        Path library = Files.createFile(lib.resolve("libvixDiskLib.so.8.0.3"));
+        Files.createSymbolicLink(lib.resolve("libvixDiskLib.so.8"), library.getFileName());
+        Files.createSymbolicLink(lib.resolve("libvixDiskLib.so"), Path.of("libvixDiskLib.so.8"));
         host.configureVddkLibDir(root.toString());
         doReturn(true).when(host).hostSupportsInstanceConversion();
         doReturn("vddk_library_version=8").when(host).runNbdkitVddkDumpPlugin(root.toString());
@@ -126,7 +163,6 @@ public class LibvirtVddkHostDetailsTest {
     public void oneProbePerReportTracksLibraryChangesAndRemoval() throws IOException {
         String root = installation("libvixDiskLib.so.8.0");
         Path library = Path.of(root, "lib64", "libvixDiskLib.so.8.0");
-        Files.createSymbolicLink(library.resolveSibling("libvixDiskLib.so"), library.getFileName());
         host.configureVddkLibDir(" " + root + " ");
         doReturn("vddk_library_version=8\n", "vddk_library_version=9\n").when(host).runNbdkitVddkDumpPlugin(root);
         try (MockedStatic<Script> ignored = Mockito.mockStatic(Script.class)) {
@@ -147,15 +183,16 @@ public class LibvirtVddkHostDetailsTest {
 
     @Test
     public void failedLoadClearsVersionButKeepsValidInstallationPath() throws IOException {
-        String root = installation("libvixDiskLib.so");
+        String root = installation("libvixDiskLib.so.8");
         host.configureVddkLibDir(root);
-        doReturn("vddk_library_version=8", "vddk 1.24.0\nvddk_default_libdir=/usr/lib64").when(host).runNbdkitVddkDumpPlugin(root);
+        doReturn("vddk_library_version=8", "vddk 1.24.0\nvddk_default_libdir=/usr/lib64", "vddk_library_version=9").when(host).runNbdkitVddkDumpPlugin(root);
         try (MockedStatic<Script> ignored = Mockito.mockStatic(Script.class)) {
             assertEquals("8", report(true).get(Host.HOST_VDDK_VERSION));
             Map<String, String> details = report(true);
             assertEquals(root, details.get(Host.HOST_VDDK_LIB_DIR));
             assertFalse(details.containsKey(Host.HOST_VDDK_VERSION));
             assertFlags(details, false, false, false, false, false);
+            assertEquals("9", report(true).get(Host.HOST_VDDK_VERSION));
         }
     }
 
@@ -192,7 +229,11 @@ public class LibvirtVddkHostDetailsTest {
         doReturn("vddk_library_version=9").when(host).runNbdkitVddkDumpPlugin(override);
         try (MockedStatic<Script> ignored = Mockito.mockStatic(Script.class)) {
             host.configureVddkLibDir(root);
-            assertFalse(host.hostSupportsVddk(folder.newFolder().getPath()));
+            Path invalid = folder.newFolder().toPath();
+            Files.createFile(Files.createDirectory(invalid.resolve("lib64")).resolve("libvixDiskLib.so.8"));
+            assertFalse(host.hostSupportsVddk(invalid.toString()));
+            verify(host, never()).runNbdkitVddkDumpPlugin(Mockito.any());
+            assertTrue(host.hostSupportsVddk("  "));
             assertTrue(host.hostSupportsVddkBlockCopy(override));
             verify(host).runNbdkitVddkDumpPlugin(override);
             assertEquals("8", report(true).get(Host.HOST_VDDK_VERSION));
@@ -225,13 +266,25 @@ public class LibvirtVddkHostDetailsTest {
             ReadyAnswer before = (ReadyAnswer) wrapper.execute(new ReadyCommand(1L), host);
             assertFlags(before.getDetailsMap(), true, true, true, true, true);
             assertEquals("8", before.getDetailsMap().get(Host.HOST_VDDK_VERSION));
+
+            Path link = Path.of(root, "lib64", "libvixDiskLib.so");
+            Files.delete(link);
+            ReadyAnswer missing = (ReadyAnswer) wrapper.execute(new ReadyCommand(1L), host);
+            assertEquals("", missing.getDetailsMap().get(Host.HOST_VDDK_LIB_DIR));
+            assertEquals("", missing.getDetailsMap().get(Host.HOST_VDDK_VERSION));
+            assertFlags(missing.getDetailsMap(), false, false, false, false, false);
+            Files.createSymbolicLink(link, Path.of("libvixDiskLib.so.8"));
+            ReadyAnswer restored = (ReadyAnswer) wrapper.execute(new ReadyCommand(1L), host);
+            assertEquals("8", restored.getDetailsMap().get(Host.HOST_VDDK_VERSION));
+            assertFlags(restored.getDetailsMap(), true, true, true, true, true);
+
             host.configureVddkLibDir(null);
             ReadyAnswer after = (ReadyAnswer) wrapper.execute(new ReadyCommand(1L), host);
             assertTrue(after.getResult());
             assertEquals("", after.getDetailsMap().get(Host.HOST_VDDK_LIB_DIR));
             assertEquals("", after.getDetailsMap().get(Host.HOST_VDDK_VERSION));
             assertFlags(after.getDetailsMap(), false, false, false, false, false);
-            verify(host).runNbdkitVddkDumpPlugin(root);
+            verify(host, Mockito.times(2)).runNbdkitVddkDumpPlugin(root);
         }
     }
 

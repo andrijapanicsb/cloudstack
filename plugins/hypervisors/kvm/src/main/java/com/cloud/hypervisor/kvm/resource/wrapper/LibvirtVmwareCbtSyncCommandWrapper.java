@@ -49,14 +49,18 @@ import com.cloud.utils.script.Script;
 @ResourceWrapper(handles = VmwareCbtSyncCommand.class)
 public class LibvirtVmwareCbtSyncCommandWrapper extends CommandWrapper<VmwareCbtSyncCommand, Answer, LibvirtComputingResource> {
 
+    private static final String VDDK_LIB_DIR_REQUIRED = "Set vddk.lib.dir in the request or agent.properties to the VDDK installation directory "
+            + "containing the lib64/libvixDiskLib.so symlink.";
     private static final long DEFAULT_MAX_COPY_CHUNK_BYTES = 256L * 1024L * 1024L;
     private static final Pattern SHA1_FINGERPRINT_PATTERN = Pattern.compile("(?i)(?:SHA1\\s+)?Fingerprint\\s*=\\s*([0-9A-F:]+)");
 
     @Override
     public Answer execute(VmwareCbtSyncCommand cmd, LibvirtComputingResource serverResource) {
         if (!serverResource.hostSupportsVddkBlockCopy(cmd.getVddkLibDir())) {
-            String msg = String.format("Cannot synchronize VMware CBT migration %s on host %s. VDDK, qemu-img, qemu-nbd and qemu-io are required.",
-                    cmd.getMigrationUuid(), serverResource.getPrivateIp());
+            String reason = StringUtils.isBlank(resolveVddkSetting(cmd.getVddkLibDir(), serverResource.getVddkLibDir()))
+                    ? VDDK_LIB_DIR_REQUIRED : "VDDK, qemu-img, qemu-nbd and qemu-io are required.";
+            String msg = String.format("Cannot synchronize VMware CBT migration %s on host %s. %s",
+                    cmd.getMigrationUuid(), serverResource.getPrivateIp(), reason);
             logger.info(msg);
             return new VmwareCbtMigrationAnswer(cmd, false, msg, cmd.getMigrationUuid(), cmd.getCycleNumber(),
                     0, 0, 0, false, null);
@@ -86,8 +90,7 @@ public class LibvirtVmwareCbtSyncCommandWrapper extends CommandWrapper<VmwareCbt
             validateSyncCommand(cmd);
             String vddkLibDir = resolveVddkSetting(cmd.getVddkLibDir(), serverResource.getVddkLibDir());
             if (StringUtils.isBlank(vddkLibDir)) {
-                String msg = String.format("Cannot synchronize VMware CBT migration %s because vddk.lib.dir is not set in the request or agent.properties.",
-                        cmd.getMigrationUuid());
+                String msg = String.format("Cannot synchronize VMware CBT migration %s. %s", cmd.getMigrationUuid(), VDDK_LIB_DIR_REQUIRED);
                 logger.info(msg);
                 return new VmwareCbtMigrationAnswer(cmd, false, msg, cmd.getMigrationUuid(), cmd.getCycleNumber(),
                         syncPlan.getChangedBytes(), 0, 0, false, null);

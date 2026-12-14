@@ -116,9 +116,9 @@ host in the destination cluster that reports:
 host.vddk.blockcopy.support=true
 ```
 
-The KVM agent reports this capability during host startup. It is true only when
-the host satisfies the required VDDK, `virt-v2v`, `qemu-img`, `qemu-nbd`, and
-`qemu-io` checks.
+The KVM agent reports this capability at startup and on each `ReadyCommand`.
+It requires VDDK, `nbdkit`, `virt-v2v`, `qemu-img`, `qemu-nbd`, and `qemu-io`.
+The same checks apply when you select a host explicitly.
 
 Related host detail keys:
 
@@ -129,6 +129,7 @@ host.vddk.version
 host.vddk.blockcopy.support
 host.vddk.blockcopy.inplace.finalization.support
 host.vddk.blockcopy.rbd.support
+host.vddk.rbd.direct.import.support
 host.qemu.img.version
 host.qemu.nbd.version
 host.qemu.io.version
@@ -136,8 +137,9 @@ host.virtv2v.version
 host.virtv2v.inplace.version
 ```
 
-Restart `cloudstack-agent` after installing packages or changing
-`agent.properties` so these details are refreshed on the management server.
+Direct RBD import and CBT to RBD have separate requirements. See
+[Host Capability Reporting](vmware-cbt/README.md#host-capability-reporting)
+for the checks behind each flag.
 
 ## Required host capabilities
 
@@ -146,8 +148,8 @@ Each KVM host that can be selected for VMware CBT migration needs:
 * A normal CloudStack KVM agent installation.
 * `virt-v2v` for final cutover conversion.
 * `nbdkit` and an `nbdkit` VDDK plugin.
-* VMware VDDK libraries, with a directory containing
-  `lib64/libvixDiskLib.so*`.
+* A VMware VDDK installation with `lib64/libvixDiskLib.so` as a symbolic link
+  to a regular library file.
 * `qemu-img` for target image inspection, creation, and manipulation.
 * `qemu-nbd` for block device exposure during incremental copy workflows.
 * `qemu-io` for applying and verifying changed block ranges.
@@ -176,18 +178,8 @@ you want every KVM host to be eligible for VMware CBT migration. A common
 deployment model is to prepare a smaller set of conversion-capable KVM hosts and
 explicitly select one of them for migration work.
 
-The KVM agent checks these commands:
-
-```bash
-virt-v2v --version
-nbdkit vddk --dump-plugin libdir=<vddk-lib-dir>
-qemu-img --version
-qemu-nbd --version
-qemu-io --version
-```
-
-On Ubuntu and Debian hosts the conversion support check also verifies
-that the `nbdkit` package is installed with `dpkg -l nbdkit`.
+On Ubuntu and Debian the agent also runs `dpkg -l nbdkit` as part of the
+conversion support check.
 
 ## VMware VDDK installation
 
@@ -195,25 +187,28 @@ Install VMware VDDK on every KVM host that may run a VMware-to-KVM conversion or
 CBT replication session. A common layout is:
 
 ```bash
-mkdir -p /opt/vmware
-tar -xzf VMware-vix-disklib-*.tar.gz -C /opt/vmware
-```
-
-The extracted directory is usually named:
-
-```text
-/opt/vmware/vmware-vix-disklib-distrib
+mkdir -p /opt/vmware-vddk
+tar -xzf VMware-vix-disklib-*.tar.gz -C /opt/vmware-vddk
 ```
 
 Set the installation root (the parent of `lib64`) in
-`/etc/cloudstack/agent/agent.properties` on each conversion host. The agent
-does not search for VDDK. Without a valid directory the host cannot advertise
-VDDK or CBT support. Configure hosts that relied on automatic discovery before
-upgrading, including hosts with active CBT migrations.
+`/etc/cloudstack/agent/agent.properties` on each conversion host. For example:
 
 ```properties
-vddk.lib.dir=/opt/vmware/vmware-vix-disklib-distrib
+vddk.lib.dir=/opt/vmware-vddk/vmware-vix-disklib-distrib
 ```
+
+The agent does not search for VDDK or assume a default location. Before
+upgrading, check every conversion host, including hosts with active CBT
+migrations. Preserve the symbolic links when extracting or copying VDDK.
+A versioned library alone, a broken link or a regular file named
+`lib64/libvixDiskLib.so` fails validation.
+
+For example, a VDDK 8 installation might link `libvixDiskLib.so` to
+`libvixDiskLib.so.8`, which in turn links to `libvixDiskLib.so.8.0.3`.
+CloudStack checks the unversioned link. The `nbdkit` plugin can open a
+versioned filename directly, so keep the complete library layout intact.
+The agent reports the version returned by the plugin.
 
 Optional VDDK settings:
 
@@ -241,16 +236,8 @@ dnf install -y nbdkit-plugin-vddk || dnf install -y nbdkit-vddk-plugin
 ```
 
 Package names can differ between RHEL, Oracle Linux, Rocky, AlmaLinux, and
-enabled module streams. The important validation is not the exact package name,
-but that these commands work:
-
-```bash
-virt-v2v --version
-qemu-img --version
-qemu-nbd --version
-qemu-io --version
-nbdkit vddk --dump-plugin libdir=/opt/vmware/vmware-vix-disklib-distrib
-```
+enabled module streams. Run the [validation checklist](#validation-checklist)
+after installation.
 
 For Windows guests, install a `virtio-win` package or otherwise make the
 VirtIO drivers available to virt-v2v. Some EL8 environments provide this from
@@ -335,11 +322,8 @@ apt-get install -y qemu-utils qemu-system-x86 libvirt-daemon-system libvirt-clie
 apt-get install -y virt-v2v nbdkit libguestfs-tools libnbd-bin
 ```
 
-Then install or build the nbdkit VDDK plugin and verify:
-
-```bash
-nbdkit vddk --dump-plugin libdir=/opt/vmware/vmware-vix-disklib-distrib
-```
+Then install or build the nbdkit VDDK plugin and run the
+[validation checklist](#validation-checklist).
 
 `qemu-img` and `qemu-nbd` are provided by `qemu-utils` on Ubuntu 24.04.
 
@@ -400,25 +384,42 @@ operator-provided parameters always win.
 
 ## Validation checklist
 
-Run this checklist on every candidate KVM migration host:
+Run the following checks in Bash on each candidate KVM migration host.
+Set `root` to the exact value of `vddk.lib.dir` on that host. The plugin must
+exit successfully and report a nonblank `vddk_library_version`.
 
 ```bash
-virt-v2v --version
-qemu-img --version
-qemu-nbd --version
-qemu-io --version
-nbdkit vddk --dump-plugin libdir=/opt/vmware/vmware-vix-disklib-distrib
-test -f /opt/vmware/vmware-vix-disklib-distrib/lib64/libvixDiskLib.so
-systemctl restart cloudstack-agent
+(
+  set -e
+  root=/opt/vmware-vddk/vmware-vix-disklib-distrib
+  lib="$root/lib64/libvixDiskLib.so"
+  test -L "$lib"
+  test -f "$lib"
+  virt-v2v --version
+  qemu-img --version
+  qemu-nbd --version
+  qemu-io --version
+  plugin=$(timeout 10s nbdkit vddk --dump-plugin "libdir=$root")
+  grep -E '^[[:space:]]*vddk_library_version=[[:space:]]*[^[:space:]]' <<< "$plugin"
+)
 ```
 
-Then confirm the host details from the CloudStack API or UI show:
+After the checks pass, run `systemctl restart cloudstack-agent` if you
+changed `agent.properties` or repaired a directory rejected at startup.
+Reconnecting the host rechecks a previously accepted directory without
+rereading the configuration.
+
+Once the host is Up, check the host details in the CloudStack API or UI.
+Compare the path and version with the values you verified above.
 
 ```text
+vddk.lib.dir=<installation-root>
+host.vddk.version=<vddk_library_version>
 host.vddk.support=true
 host.vddk.blockcopy.support=true
 host.vddk.blockcopy.inplace.finalization.support=<true-or-false>
 host.vddk.blockcopy.rbd.support=<true-or-false>
+host.vddk.rbd.direct.import.support=<true-or-false>
 host.qemu.img.version=<detected>
 host.qemu.nbd.version=<detected>
 host.qemu.io.version=<detected>

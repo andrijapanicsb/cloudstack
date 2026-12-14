@@ -71,6 +71,32 @@ public class LibvirtVmwareCbtSyncCommandWrapperTest {
     }
 
     @Test
+    public void testExecuteExplainsMissingVddkDirectoryBeforeCheckingChangedBlocks() {
+        VmwareCbtSyncCommand command = createCommand(Collections.emptyList(), Collections.emptyList());
+        Mockito.when(libvirtComputingResource.hostSupportsVddkBlockCopy(null)).thenReturn(false);
+
+        Answer answer = wrapper.execute(command, libvirtComputingResource);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertFalse(((VmwareCbtMigrationAnswer) answer).getReadyForCutover());
+        Assert.assertTrue(answer.getDetails(), answer.getDetails().contains("vddk.lib.dir in the request or agent.properties"));
+        Assert.assertTrue(answer.getDetails(), answer.getDetails().contains("lib64/libvixDiskLib.so symlink"));
+    }
+
+    @Test
+    public void testExecuteKeepsToolRequirementsWhenRequestHasVddkDirectory() {
+        VmwareCbtSyncCommand command = createCommand(Collections.emptyList(), Collections.emptyList());
+        command.setVddkLibDir("/opt/vmware-vddk");
+        Mockito.when(libvirtComputingResource.hostSupportsVddkBlockCopy("/opt/vmware-vddk")).thenReturn(false);
+
+        Answer answer = wrapper.execute(command, libvirtComputingResource);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails(), answer.getDetails().contains("qemu-img, qemu-nbd and qemu-io"));
+        Assert.assertFalse(answer.getDetails(), answer.getDetails().contains("Set vddk.lib.dir"));
+    }
+
+    @Test
     public void testExecuteNoChangedBlocksReturnsReadyForCutover() {
         VmwareCbtSyncCommand command = createCommand(Collections.emptyList(), Collections.emptyList());
 

@@ -7417,7 +7417,11 @@ public class LibvirtComputingResourceTest {
     public void isNbdkitVddkPluginUsableRequiresLoadedVddkLibrary() throws IOException {
         Path vddkDir = Files.createTempDirectory("vddk-test");
         Files.createDirectories(vddkDir.resolve("lib64"));
-        Files.createFile(vddkDir.resolve("lib64/libvixDiskLib.so.8"));
+        Path library = Files.createFile(vddkDir.resolve("lib64/libvixDiskLib.so.8"));
+        Assert.assertFalse(libvirtComputingResourceSpy.isNbdkitVddkPluginUsable(vddkDir.toString()));
+        Mockito.verify(libvirtComputingResourceSpy, Mockito.never()).runNbdkitVddkDumpPlugin(Mockito.anyString());
+
+        Files.createSymbolicLink(library.resolveSibling("libvixDiskLib.so"), library.getFileName());
         Mockito.doReturn("vddk_library_version=8\n").when(libvirtComputingResourceSpy).runNbdkitVddkDumpPlugin(vddkDir.toString());
 
         Assert.assertTrue(libvirtComputingResourceSpy.isNbdkitVddkPluginUsable(vddkDir.toString()));
